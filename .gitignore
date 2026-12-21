@@ -1,0 +1,35 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Raw dataset (do not commit until redistribution permissions confirmed)
+data/raw/
+*.zip
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+npm-debug.log*
+.pnpm-store/
+
+# Local databases & artifacts
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
+Thumbs.db

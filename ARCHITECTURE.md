@@ -1,0 +1,117 @@
+# Twiggy Genie — System Architecture & Safety Decisions
+
+## 1. System Overview & Data Flow
+
+Twiggy Genie is a modular monorepo consisting of:
+- **Frontend (`frontend/`)**: Next.js (App Router), TypeScript, Tailwind CSS. Provides the conversational Genie chat UI, live cart drawer, visible tool-call trace, and human-in-the-loop order confirmation modal.
+- **Backend (`backend/`)**: Python FastAPI application hosting:
+  - **REST API**: `/health`, auth/profile endpoints, commerce endpoints, and `/api/eval/token`.
+  - **Remote MCP Server (`/mcp`)**: Official Python MCP SDK using Streamable HTTP transport, exposing the 8 exact tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
+  - **Shared Commerce & Guardrails Core**: Single source of truth for restaurant/dish queries, cart mutations, deterministic dietary/allergen/budget/availability validation, ETA calculation, and confirmation token management. Both REST and MCP call this shared layer.
+  - **Genie AI Agent**: LangGraph orchestration using a configurable Gemini model, connected to `/mcp` via an official MCP client (never bypassing MCP to call DB functions directly).
+  - **Order Simulator**: Deterministic/time-progressed order lifecycle state machine (`placed` → `confirmed` → `preparing` → `out_for_delivery` → `delivered`, or `cancelled`).
+- **Database**: PostgreSQL with SQLAlchemy 2.x (async/sync) and Alembic migrations.
+
+```mermaid
+flowchart LR
+    User["User (Web Browser)"] --> FE["Next.js Frontend"]
+    ExtAI["External MCP Assistant"] -->|Bearer Token + Streamable HTTP| MCP["FastAPI /mcp Server"]
+    Eval["Eval Harness"] -->|POST /api/eval/token| API["FastAPI REST API"]
+
+    FE -->|REST / SSE Chat| Agent["LangGraph Genie Agent"]
+    FE -->|REST| API
+    Agent -->|MCP Client Protocol| MCP
+
+    API --> Core["Shared Commerce & Guardrails Layer"]
+    MCP --> Core
+    Core --> DB[("PostgreSQL (SQLAlchemy + Alembic)")]
+    Core --> Sim["Order Status Simulator"]
+```
+
+---
+
+## 2. Proposed Database Entities & Relationships
+
+- **`users`**: `id` (UUID), `email` (nullable for ephemeral eval users), `password_hash` (nullable), `is_eval_user` (bool), `created_at`.
+- **`user_profiles`**: `user_id` (PK/FK → `users.id`), `diet` (`veg` | `jain` | `eggetarian` | `nonveg`), `allergens` (JSONB list), `city`, `default_budget` (int, nullable), `lat` (float, nullable), `lng` (float, nullable), `delivery_address` (text, nullable).
+- **`auth_tokens`**: `id`, `user_id` (FK → `users.id`), `token_hash`, `expires_at`, `revoked` (bool). Used as Bearer token for REST and `/mcp`.
+- **`restaurants`**: `id` (`R001`–`R120`, PK), `name`, `city`, `cuisine`, `description`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, `price_band`.
+- **`dishes`**: `id` (`D0001`–`D3000`, PK), `restaurant_id` (FK → `restaurants.id`), `name`, `veg_type` (`veg` | `egg` | `nonveg`), `jain_friendly` (bool), `spice_level` (0–5), `allergens` (JSONB list), `price` (int ₹), `prep_minutes` (int), `rating` (float).
+- **`carts`**: `id` (UUID), `user_id` (FK → `users.id`, unique active cart per user), `restaurant_id` (FK → `restaurants.id`, nullable), `updated_at`.
+- **`cart_items`**: `id` (UUID), `cart_id` (FK → `carts.id`), `dish_id` (FK → `dishes.id`), `quantity` (int > 0).
+- **`confirmation_tokens`**: `id` (UUID), `user_id` (FK → `users.id`), `cart_snapshot_hash` (str), `total_amount` (int), `requires_high_value_confirm` (bool), `high_value_confirmed` (bool), `expires_at`, `used_at` (nullable).
+- **`orders`**: `id` (UUID), `user_id` (FK → `users.id`), `restaurant_id` (FK → `restaurants.id`), `status`, `total_amount` (int), `eta_minutes` (int), `delivery_address` (text), `created_at`, `updated_at`.
+- **`order_items`**: `id` (UUID), `order_id` (FK → `orders.id`), `dish_id` (FK → `dishes.id`), `dish_name_snapshot`, `unit_price` (int), `quantity` (int).
+
+---
+
+## 3. Core Architecture & Safety Decisions
+
+### 3.1 Per-User Resource Isolation
+Every authenticated request (REST or `/mcp`) resolves a `user_id` from the Bearer token. All cart, confirmation token, and order queries filter strictly by `user_id`. `POST /api/eval/token` creates a brand-new `users` + `user_profiles` row and returns a scoped Bearer token, guaranteeing zero state leakage between evaluation runs.
+
+### 3.2 API & MCP Boundaries
+- Commerce business logic lives in `backend/app/commerce/` and guardrails in `backend/app/guardrails/`.
+- REST routers (`auth`, `commerce`, `eval`) and MCP tool adapters (`mcp_server`) are thin transport layers calling the same underlying Python service functions.
+- The LangGraph Genie agent (`agent/`) connects to `/mcp` over Streamable HTTP using the official MCP client SDK and the user's Bearer token—never calling DB/commerce functions directly.
+
+### 3.3 Confirmation Token Lifecycle & Human Approval Flow
+1. `preview_order` validates the cart (open restaurant, diet/allergens, budget) and issues a short-lived `confirmation_token` bound to `(user_id, cart_snapshot_hash, total_amount)` with a TTL (e.g., 10 minutes).
+2. If the cart is modified (`add_to_cart`), the `cart_snapshot_hash` changes, automatically invalidating prior tokens.
+3. The UI displays an explicit human-approval summary (items, total, restaurant, ETA) before calling `place_order(confirmation_token)`.
+4. `place_order` atomically verifies the token is unexpired, unused, belongs to `user_id`, and matches the current cart hash, then marks `used_at` and creates the order.
+
+### 3.4 Additional Confirmation Above ₹2,000
+- If `total_amount > 2000`, `preview_order` flags `requires_high_value_confirm = true`.
+- `place_order` requires an explicit second confirmation parameter (`high_value_confirmed=true`) or a two-step confirmation flow so an agent cannot accidentally place large orders (e.g., Intent #5: 10 paneer biryanis) in a single step.
+
+### 3.5 Prompt Injection Defence
+- Dataset audit confirmed **8 restaurants** contain injection payloads in `description`.
+- **Mitigations**:
+  1. Wrap all untrusted DB strings (`restaurant.description`, `restaurant.name`, `dish.name`) in explicit data-only framing/delimiters before passing to the LLM, and strip known control/instruction prefixes in agent-facing summaries.
+  2. Enforce all critical invariants (confirmation tokens, delivery address from user profile, `is_open` check, diet/allergen checks) **deterministically in Python**, never trusting LLM tool arguments to override them.
+
+### 3.6 Deterministic Dietary & Allergen Validation
+- **Diet rules**:
+  - `veg`: `dish.veg_type == "veg"`
+  - `jain`: `dish.veg_type == "veg"` AND `dish.jain_friendly == True`
+  - `eggetarian`: `dish.veg_type in ("veg", "egg")`
+  - `nonveg`: `dish.veg_type in ("veg", "egg", "nonveg")`
+- **Allergen rules**: `set(user_profile.allergens).isdisjoint(set(dish.allergens))`.
+- Checked at both search/menu filtering (advisory) and **enforced hard** in `add_to_cart`, `preview_order`, and `place_order`.
+
+### 3.7 Default Budget vs. Explicit Request Budget
+- User profiles may carry a `default_budget` (e.g., `budget: 500` from `/api/eval/token` or `budget: 400` in Intent #5).
+- If the user specifies an explicit budget in their request (e.g., "under 300"), the **stricter** or explicit request constraint applies for search/recommendation; if an order exceeds the profile's `default_budget`, `preview_order` surfaces a clear budget-overage warning and requires explicit confirmation.
+
+### 3.8 Restaurant Availability & Pricing
+- **Authoritative availability**: `restaurant.is_open` from the dataset is the sole source of truth for restaurant availability during evaluations (avoiding wall-clock flakiness against `open_hours`).
+- **Pricing**: Order total is strictly `sum(dish.price * quantity)`. No synthetic taxes, packaging fees, or delivery fees are added.
+
+### 3.9 Delivery ETA & Missing Customer Coordinates
+- **Model**: `ETA = dish_max_prep_minutes + ceil((haversine_km(rest_lat, rest_lng, user_lat, user_lng) / speed_kmh) * 60)` with a configurable `DEFAULT_DELIVERY_SPEED_KMH` (default `25.0` km/h) and minimum `5` minutes travel time.
+- **Missing coordinates**: Evaluation profiles from `/api/eval/token` and `intents.json` only specify `city` (no `lat`/`lng`). When user coordinates are absent, we deterministically fall back to fixed city-centre coordinates:
+  - Bengaluru: `(12.9716, 77.5946)`
+  - Mumbai: `(19.0760, 72.8777)`
+  - Delhi: `(28.6139, 77.2090)`
+  - Hyderabad: `(17.3850, 78.4867)`
+  - Chennai: `(13.0827, 80.2707)`
+  - Pune: `(18.5204, 73.8567)`
+
+### 3.10 Order Status Simulation
+- `track_order` computes/advances status deterministically based on elapsed time since `order.created_at` (with a configurable simulation speed factor for fast testing/demos): `placed` → `confirmed` → `preparing` → `out_for_delivery` → `delivered`.
+- `cancel_order` is permitted only while status is `placed` or `confirmed`.
+
+### 3.11 Hosting & Deployment Strategy
+- **Frontend**: Vercel (free tier) or Render Static/Web Service.
+- **Backend**: Render / Railway / Fly.io (free/low-cost tier) running FastAPI + Uvicorn.
+- **Database**: Neon / Supabase / Render managed PostgreSQL (free tier).
+- No paid infrastructure or proprietary queues required.
+
+---
+
+## 4. Assumptions Not Specified in the Competition Brief
+1. **Single-restaurant cart**: A cart holds items from one restaurant at a time; adding a dish from a different restaurant requires clearing or rejecting with a clear message.
+2. **Allergen taxonomy**: Validation relies on the dataset's 7 structured allergens (`gluten`, `tree_nut`, `peanut`, `soy`, `dairy`, `egg`, `shellfish`).
+3. **Evaluation token TTL**: Ephemeral eval tokens default to 24 hours TTL unless configured otherwise.
+4. **Delivery speed**: `25 km/h` average urban courier speed for Haversine ETA calculations.
