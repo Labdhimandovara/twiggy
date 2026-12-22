@@ -3,7 +3,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Twiggy Genie — AI Food Ordering",
-  description: "AI-powered food ordering platform with deterministic safety guardrails and MCP support.",
+  description:
+    "AI-powered food ordering platform with deterministic dietary, allergen, budget, and confirmation guardrails.",
 };
 
 export default function RootLayout({
@@ -13,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-slate-950 text-slate-100 antialiased">
+      <body className="min-h-screen bg-surface-bg font-sans text-ink-primary antialiased">
         {children}
       </body>
     </html>

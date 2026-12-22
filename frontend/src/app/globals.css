@@ -1,3 +1,20 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --brand-primary: #FC8019;
+  --brand-hover: #E66B0C;
+  --brand-light: #FFF4E8;
+  --surface-bg: #F8F8F8;
+  --surface-card: #FFFFFF;
+  --ink-primary: #282C3F;
+  --ink-secondary: #686B78;
+  --status-veg: #24963F;
+  --status-nonveg: #D32F2F;
+}
+
+body {
+  background-color: var(--surface-bg);
+  color: var(--ink-primary);
+}

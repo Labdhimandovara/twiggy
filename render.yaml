@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PYTHON_VERSION
+        value: 3.13.1
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: MCP_SERVER_URL
+        value: http://127.0.0.1:10000/mcp
+      - key: CORS_ORIGINS
+        sync: false
+      - key: AGENT_MAX_TOOL_CALLS
+        value: "8"
+      - key: AGENT_MAX_ITERATIONS
+        value: "12"
+      - key: AGENT_TIMEOUT_SECONDS
+        value: "90"

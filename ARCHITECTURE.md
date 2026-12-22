@@ -32,16 +32,17 @@ flowchart LR
 
 ## 2. Proposed Database Entities & Relationships
 
-- **`users`**: `id` (UUID), `email` (nullable for ephemeral eval users), `password_hash` (nullable), `is_eval_user` (bool), `created_at`.
-- **`user_profiles`**: `user_id` (PK/FK → `users.id`), `diet` (`veg` | `jain` | `eggetarian` | `nonveg`), `allergens` (JSONB list), `city`, `default_budget` (int, nullable), `lat` (float, nullable), `lng` (float, nullable), `delivery_address` (text, nullable).
-- **`auth_tokens`**: `id`, `user_id` (FK → `users.id`), `token_hash`, `expires_at`, `revoked` (bool). Used as Bearer token for REST and `/mcp`.
+- **`users`**: `id` (UUID), `email` (nullable for ephemeral eval users), `password_hash` (Argon2id, nullable for eval users), `is_eval_user` (bool), `created_at`, `updated_at`.
+- **`user_profiles`**: `user_id` (PK/FK → `users.id`), `name`, `diet` (`veg` | `jain` | `eggetarian` | `nonveg`), `allergens` (JSON canonical list), `unsupported_allergens` (JSON preserved unknown allergens for fail-closed handling), `city` (6 dataset cities), `default_budget` (int, nullable), `lat` (float, nullable), `lng` (float, nullable), `created_at`, `updated_at`.
+- **`addresses`**: `id` (UUID), `user_id` (FK → `users.id`), `label`, `address_line`, `city`, `lat`, `lng`, `is_default`, `created_at`, `updated_at`.
 - **`restaurants`**: `id` (`R001`–`R120`, PK), `name`, `city`, `cuisine`, `description`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, `price_band`.
-- **`dishes`**: `id` (`D0001`–`D3000`, PK), `restaurant_id` (FK → `restaurants.id`), `name`, `veg_type` (`veg` | `egg` | `nonveg`), `jain_friendly` (bool), `spice_level` (0–5), `allergens` (JSONB list), `price` (int ₹), `prep_minutes` (int), `rating` (float).
-- **`carts`**: `id` (UUID), `user_id` (FK → `users.id`, unique active cart per user), `restaurant_id` (FK → `restaurants.id`, nullable), `updated_at`.
+- **`dishes`**: `id` (`D0001`–`D3000`, PK), `restaurant_id` (FK → `restaurants.id`), `name`, `veg_type` (`veg` | `egg` | `nonveg`), `jain_friendly` (bool), `spice_level` (0–5), `allergens` (JSON list), `price` (int ₹), `prep_minutes` (int), `rating` (float).
+- **`carts`**: `id` (UUID), `user_id` (FK → `users.id`, unique active cart per user), `restaurant_id` (FK → `restaurants.id`, nullable), `version` (int), `updated_at`.
 - **`cart_items`**: `id` (UUID), `cart_id` (FK → `carts.id`), `dish_id` (FK → `dishes.id`), `quantity` (int > 0).
-- **`confirmation_tokens`**: `id` (UUID), `user_id` (FK → `users.id`), `cart_snapshot_hash` (str), `total_amount` (int), `requires_high_value_confirm` (bool), `high_value_confirmed` (bool), `expires_at`, `used_at` (nullable).
-- **`orders`**: `id` (UUID), `user_id` (FK → `users.id`), `restaurant_id` (FK → `restaurants.id`), `status`, `total_amount` (int), `eta_minutes` (int), `delivery_address` (text), `created_at`, `updated_at`.
+- **`order_confirmations`**: `id` (UUID), `user_id` (FK → `users.id`), `cart_snapshot_hash` (str), `total_amount` (int), `requires_high_value_confirm` (bool), `high_value_confirmed` (bool), `expires_at`, `consumed_at` (nullable), `created_at`.
+- **`orders`**: `id` (UUID), `user_id` (FK → `users.id`), `restaurant_id` (FK → `restaurants.id`), `confirmation_id` (FK → `order_confirmations.id`, unique), `status`, `total_amount` (int), `eta_minutes` (int), `delivery_address` (text), `created_at`, `updated_at`.
 - **`order_items`**: `id` (UUID), `order_id` (FK → `orders.id`), `dish_id` (FK → `dishes.id`), `dish_name_snapshot`, `unit_price` (int), `quantity` (int).
+- **`order_status_events`**: `id` (UUID), `order_id` (FK → `orders.id`), `status`, `note`, `created_at`.
 
 ---
 
@@ -51,19 +52,20 @@ flowchart LR
 Every authenticated request (REST or `/mcp`) resolves a `user_id` from the Bearer token. All cart, confirmation token, and order queries filter strictly by `user_id`. `POST /api/eval/token` creates a brand-new `users` + `user_profiles` row and returns a scoped Bearer token, guaranteeing zero state leakage between evaluation runs.
 
 ### 3.2 API & MCP Boundaries
-- Commerce business logic lives in `backend/app/commerce/` and guardrails in `backend/app/guardrails/`.
-- REST routers (`auth`, `commerce`, `eval`) and MCP tool adapters (`mcp_server`) are thin transport layers calling the same underlying Python service functions.
-- The LangGraph Genie agent (`agent/`) connects to `/mcp` over Streamable HTTP using the official MCP client SDK and the user's Bearer token—never calling DB/commerce functions directly.
+- Commerce business logic lives in `backend/app/commerce/` and guardrails in `backend/app/guardrails/`, and order/simulator logic in `backend/app/orders/` and `backend/app/simulator/`.
+- REST routers (`auth`, `commerce`, `orders`, `eval`) and the remote MCP server (`backend/app/mcp/`) are thin transport layers calling the same underlying Python service functions.
+- **Remote MCP Server (`backend/app/mcp/`)**: Uses the official Python MCP SDK (`mcp==1.30.0`) `FastMCP` mounted at `/mcp` with `stateless_http=True` (Streamable HTTP transport, `max_request_body_size=1048576`). Every `/mcp` request passes through `McpBearerAuthMiddleware` (`Authorization: Bearer <token>`), which validates the JWT signature, algorithm, expiration, and database user existence, then binds `user_id` via a request-scoped `contextvars.ContextVar` so concurrent users remain strictly isolated.
+- **MCP Client Abstraction (`backend/app/mcp/client.py`)**: `TwiggyMcpClient` wraps `mcp.client.streamable_http.streamable_http_client` for automated verification (`scripts/verify_mcp.py`, Pytest) and for the Phase 5 LangGraph Genie agent—never calling DB/commerce functions directly.
 
 ### 3.3 Confirmation Token Lifecycle & Human Approval Flow
-1. `preview_order` validates the cart (open restaurant, diet/allergens, budget) and issues a short-lived `confirmation_token` bound to `(user_id, cart_snapshot_hash, total_amount)` with a TTL (e.g., 10 minutes).
-2. If the cart is modified (`add_to_cart`), the `cart_snapshot_hash` changes, automatically invalidating prior tokens.
-3. The UI displays an explicit human-approval summary (items, total, restaurant, ETA) before calling `place_order(confirmation_token)`.
-4. `place_order` atomically verifies the token is unexpired, unused, belongs to `user_id`, and matches the current cart hash, then marks `used_at` and creates the order.
+1. `preview_order` validates the cart (open restaurant, diet/allergens, budget) and issues a short-lived `confirmation_token` bound to `(user_id, cart_version, cart_snapshot_hash, total_amount, delivery_location)` with a 5-minute TTL.
+2. If the cart is modified (`add_to_cart`, quantity update, remove, clear), `cart.version` increments and unconsumed confirmations are marked `invalidated_at` / `invalidation_reason`.
+3. The UI displays an explicit human-approval summary (items, total, restaurant, ETA) before calling `place_order(confirmation_id)`.
+4. `place_order` atomically verifies the token is unexpired, unused, un-invalidated, belongs to `user_id`, and matches the current cart hash, then marks `consumed_at` and creates the order.
 
 ### 3.4 Additional Confirmation Above ₹2,000
 - If `total_amount > 2000`, `preview_order` flags `requires_high_value_confirm = true`.
-- `place_order` requires an explicit second confirmation parameter (`high_value_confirmed=true`) or a two-step confirmation flow so an agent cannot accidentally place large orders (e.g., Intent #5: 10 paneer biryanis) in a single step.
+- **Human Authorization Trust Boundary**: On the web frontend, `POST /api/orders/authorize-high-value` requires browser cookie + `X-CSRF-Token` authentication (`get_current_human_user`), rejecting Bearer tokens with `403 HUMAN_INTERACTION_REQUIRED` so an AI agent cannot self-authorize high-value orders via tool arguments. External MCP clients calling `place_order` on an un-authorized `> ₹2,000` order receive `422 HIGH_VALUE_CONFIRMATION_REQUIRED` and must ask the user to authorize via the web session (or future Phase 5 interactive approval UI).
 
 ### 3.5 Prompt Injection Defence
 - Dataset audit confirmed **8 restaurants** contain injection payloads in `description`.
@@ -107,6 +109,12 @@ Every authenticated request (REST or `/mcp`) resolves a `user_id` from the Beare
 - **Backend**: Render / Railway / Fly.io (free/low-cost tier) running FastAPI + Uvicorn.
 - **Database**: Neon / Supabase / Render managed PostgreSQL (free tier).
 - No paid infrastructure or proprietary queues required.
+
+### 3.12 Phase 5 LangGraph + Gemini Agent & Trusted Confirmation State Machine
+- **Model & Orchestration**: `backend/app/agent/` uses `langgraph` (`StateGraph`) + `langchain-google-genai` (`gemini-3.5-flash-lite`) with 5 inspectable nodes (`validate_input` -> `extract_constraints` -> `agent_reason` -> `authorize_and_execute_tools` -> `finalize_response`).
+- **MCP Protocol Boundary**: The agent discovers tools dynamically via `TwiggyMcpClient.list_tools()` and executes them exclusively via `TwiggyMcpClient.call_tool()` against `/mcp` using a short-lived server-side Bearer token (never exposed to Gemini or browser JS).
+- **Trusted Confirmation State Machine**: `BROWSING` -> `CART_READY` -> `AWAITING_CONFIRMATION` / `AWAITING_HIGH_VALUE_CONFIRMATION` -> `AUTHORIZED` -> `ORDER_PLACED` / `PREVIEW_EXPIRED`. `preview_order` sets `block_further_tools=True` for the remainder of that turn so `place_order` can never execute in the same turn as `preview_order`. Subsequent turns require explicit button approval (`approved_confirmation_id`) or unambiguous conversational approval (`is_unambiguous_approval`), plus browser cookie+CSRF authorization (`authorize-high-value`) when `total_amount > 2000`.
+- **Persistence & Streaming**: `agent_conversations` and `agent_messages` (migration `0004_agent_conversations` with RLS) persist per-user history and constraints; `POST /api/chat/stream` emits typed SSE events through the Next.js streaming proxy (`frontend/src/app/api/[...path]/route.ts`).
 
 ---
 

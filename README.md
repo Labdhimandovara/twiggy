@@ -2,7 +2,7 @@
 
 AI-powered food ordering platform for **India AI Open — Round 2 (AI Engineer: Build)**, accessible through its own conversational Next.js web application and a remote MCP server (`/mcp`).
 
-> **Current Status:** Phase 0 (Dataset Intelligence & Project Foundation).
+> **Current Status:** Phase 5.1 (Production Readiness, Performance Optimization, Rate Limiting & Deployment Configs Ready — Awaiting Commit/Deploy Approval).
 
 ---
 
@@ -10,53 +10,21 @@ AI-powered food ordering platform for **India AI Open — Round 2 (AI Engineer: 
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| Dataset Audit (`scripts/audit_dataset.py`, `docs/DATASET_ANALYSIS.md`) | **Implemented & Verified** | 120 restaurants (`R001`–`R120`), 3,000 dishes (`D0001`–`D3000`), 40 intents audited; 8 prompt injections and edge cases documented. |
-| Architecture & Safety Design (`ARCHITECTURE.md`, `docs/REQUIREMENTS_MATRIX.md`) | **Implemented** | Covers DB schema, per-user isolation, confirmation tokens, >₹2,000 re-confirm, Haversine ETA, and injection defence. |
-| Backend Foundation (`backend/app/main.py`) | **Implemented & Tested** | FastAPI app with `GET /health` and CORS; Pytest health test. |
-| Frontend Foundation (`frontend/src/app/page.tsx`) | **Implemented & Tested** | Next.js + TypeScript + Tailwind landing page displaying live backend `/health` connectivity. |
-| Auth, Profiles & `/api/eval/token` | Planned (Phase 1–2) | Not yet implemented. |
-| PostgreSQL Schema, Seeding & Commerce Services | Planned (Phase 1–2) | Not yet implemented. |
-| Deterministic Guardrails & Order Simulator | Planned (Phase 2) | Not yet implemented. |
-| Remote MCP Server (`/mcp`, 8 tools) | Planned (Phase 3) | Not yet implemented. |
-| LangGraph Genie Agent (Gemini + MCP Client) | Planned (Phase 4) | Not yet implemented. |
-| Streaming Chat UI, Tool Calls & Live Cart | Planned (Phase 5) | Not yet implemented. |
-| Automated Eval Suite (`evals/`) & Deployment | Planned (Phase 6) | Not yet implemented. |
+| Dataset Audit (`scripts/audit_dataset.py`, `docs/DATASET_ANALYSIS.md`) | **Implemented & Verified** | 120 restaurants (`R001`–`R120`), 3,000 dishes (`D0001`–`D3000`), 40 intents audited. |
+| PostgreSQL Schema, RLS & Seeding (`backend/alembic/`, `scripts/seed_dataset.py`) | **Implemented & Verified** | 4 Alembic migrations (`0001`–`0004`); 14 tables with RLS; 120 restaurants & 3,000 dishes seeded idempotently. |
+| Auth, Profiles, CSRF & `/api/eval/token` (`backend/app/auth/`) | **Implemented & Verified** | Argon2id, HS256 JWT, HttpOnly + `X-CSRF-Token`, Bearer auth, same-origin proxy, isolated eval users. |
+| Commerce Engine & Guardrails (`backend/app/commerce/`, `backend/app/guardrails/`) | **Implemented & Verified** | Discovery, menus, category inference, Haversine ETA, ranking, atomic carts, diet/allergen/budget/`is_open` guardrails. |
+| Order Execution, Confirmations & Simulator (`backend/app/orders/`, `backend/app/simulator/`) | **Implemented & Verified** | `preview_order`, opaque confirmations, >₹2,000 browser-only auth, atomic `place_order`, `track_order` simulator, `cancel_order`. |
+| Remote MCP Server & Client (`backend/app/mcp/`, `scripts/verify_mcp.py`) | **Implemented & Verified** | Official `mcp==1.30.0` stateless Streamable HTTP at `/mcp`, Bearer auth, 8 exact tools, `TwiggyMcpClient` for Phase 5. |
+| Orange & White Verification UI (`frontend/`) | **Implemented & Verified** | Auth/profile/addresses, search, menu, cart, checkout preview, high-value auth, order history, tracking, and cancellation. |
+| LangGraph Genie Agent & Streaming Chat UI (`backend/app/agent/`, `GenieChat.tsx`) | **Implemented & Verified** | `gemini-3.5-flash-lite` via `TwiggyMcpClient` (`/mcp`), SSE `POST /api/chat/stream`, trusted confirmation state machine, live cart & preview cards. |
+| Automated Eval Suite (`evals/`) & Production Deployment | Planned (Phase 6+) | Deployment readiness documented in `docs/PHASE_5_REPORT.md`. |
 
 ---
 
-## Local Setup
-
-### 1. Environment Variables
-Copy `.env.example` to `.env` (and `frontend/.env.local` if needed):
-```bash
-cp .env.example .env
-```
-
-### 2. Local Dataset Setup
-See [`data/README.md`](data/README.md) for extracting `twiggy_genie_v1.zip` into `data/raw/twiggy_genie_v1/` and running:
-```bash
-python scripts/audit_dataset.py
-```
-
-### 3. Backend (FastAPI)
-```bash
-cd backend
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-Run backend tests:
-```bash
-cd backend
-pytest
-```
-
-### 4. Frontend (Next.js)
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Open `http://localhost:3000` to view the landing page and verify backend `/health` connectivity.
+## Quick Verification Commands
+- **Backend + MCP + Agent Tests**: `cd backend; .venv\Scripts\python -m pytest -v`
+- **Live MCP Protocol Verification**: `backend\.venv\Scripts\python scripts/verify_mcp.py --base-url http://127.0.0.1:8000`
+- **Live 10-Scenario Gemini Verification**: `backend\.venv\Scripts\python scripts/verify_gemini_live.py`
+- **Frontend Build**: `cd frontend; npm.cmd run typecheck; npm.cmd run build`
+- **MCP Client Setup Guide**: See [`docs/MCP_SETUP.md`](docs/MCP_SETUP.md).
