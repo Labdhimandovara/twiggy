@@ -108,26 +108,41 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
+  let res: Response | null = null;
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      credentials: "include",
+      headers,
+    });
+    if (![502, 503, 504].includes(res.status) || attempt === maxAttempts) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+  }
 
-  if (!res.ok) {
-    let message = `HTTP ${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (typeof body?.detail === "string") {
-        message = body.detail;
-      } else if (body?.detail && typeof body.detail === "object" && "message" in body.detail) {
-        const code = body.detail.code ? `[${body.detail.code}] ` : "";
-        message = `${code}${body.detail.message}`;
-      } else if (Array.isArray(body?.detail) && body.detail[0]?.msg) {
-        message = body.detail[0].msg;
+  if (!res || !res.ok) {
+    const status = res?.status ?? 502;
+    const statusText = res?.statusText ?? "Bad Gateway";
+    let message =
+      status === 502 || status === 503 || status === 504
+        ? "Backend server is waking up from idle sleep (Render Free Tier). Please wait 15 seconds and try again."
+        : `HTTP ${status} ${statusText}`;
+    if (res) {
+      try {
+        const body = await res.json();
+        if (typeof body?.detail === "string") {
+          message = body.detail;
+        } else if (body?.detail && typeof body.detail === "object" && "message" in body.detail) {
+          const code = body.detail.code ? `[${body.detail.code}] ` : "";
+          message = `${code}${body.detail.message}`;
+        } else if (Array.isArray(body?.detail) && body.detail[0]?.msg) {
+          message = body.detail[0].msg;
+        }
+      } catch {
+        // Ignore non-JSON error body
       }
-    } catch {
-      // Ignore non-JSON error body
     }
     throw new Error(message);
   }
