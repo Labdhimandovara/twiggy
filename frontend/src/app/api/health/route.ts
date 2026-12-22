@@ -4,7 +4,9 @@ const BACKEND_URL = (
   process.env.BACKEND_INTERNAL_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
   "http://localhost:8000"
-).replace(/\/$/, "");
+)
+  .trim()
+  .replace(/\/$/, "");
 
 export async function GET(request: NextRequest) {
   const upstream = await fetch(`${BACKEND_URL}/health`, {

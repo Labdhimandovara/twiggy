@@ -2,7 +2,11 @@
 
 AI-powered food ordering platform for **India AI Open — Round 2 (AI Engineer: Build)**, accessible through its own conversational Next.js web application and a remote MCP server (`/mcp`).
 
-> **Current Status:** Phase 5.1 (Production Readiness, Performance Optimization, Rate Limiting & Deployment Configs Ready — Awaiting Commit/Deploy Approval).
+> **Current Status:** Phase 5.1 (Deployed & Verified Live on Vercel + Render + Supabase).
+
+- **Live Web App (Vercel)**: `https://twiggy-genie-jet-iota.vercel.app`
+- **Live Backend API (Render)**: `https://twiggy-genie-api-kcsb.onrender.com`
+- **Live Remote MCP Endpoint**: `https://twiggy-genie-api-kcsb.onrender.com/mcp`
 
 ---
 
