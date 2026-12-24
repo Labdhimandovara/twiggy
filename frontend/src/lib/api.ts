@@ -518,6 +518,8 @@ export async function streamGenieChat(
     message: string;
     conversationId?: string | null;
     approvedConfirmationId?: string | null;
+    clientRequestId?: string | null;
+    action?: Record<string, unknown> | null;
     signal?: AbortSignal;
   },
   onEvent: (eventType: string, data: Record<string, unknown>) => void
@@ -539,6 +541,8 @@ export async function streamGenieChat(
       message: params.message,
       conversation_id: params.conversationId || null,
       approved_confirmation_id: params.approvedConfirmationId || null,
+      client_request_id: params.clientRequestId || null,
+      action: params.action || null,
     }),
   });
 
@@ -560,11 +564,25 @@ export async function streamGenieChat(
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let sawTerminalEvent = false;
+  const INACTIVITY_TIMEOUT_MS = 65000;
 
   while (true) {
-    const { done, value } = await reader.read();
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const readResult = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error("Stream timed out waiting for server heartbeat."));
+        }, INACTIVITY_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    });
+
+    const { done, value } = readResult;
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
 
     let sepIndex = buffer.indexOf("\n\n");
     while (sepIndex !== -1) {
@@ -575,6 +593,10 @@ export async function streamGenieChat(
       let eventType = "message";
       const dataLines: string[] = [];
       for (const line of frame.split("\n")) {
+        if (line.startsWith(":")) {
+          // SSE heartbeat comment
+          continue;
+        }
         if (line.startsWith("event:")) {
           eventType = line.slice(6).trim();
         } else if (line.startsWith("data:")) {
@@ -584,6 +606,9 @@ export async function streamGenieChat(
       if (dataLines.length > 0) {
         try {
           const parsed = JSON.parse(dataLines.join("\n"));
+          if (eventType === "done" || eventType === "error") {
+            sawTerminalEvent = true;
+          }
           onEvent(eventType, parsed);
         } catch {
           // ignore malformed partial frame
@@ -591,4 +616,319 @@ export async function streamGenieChat(
       }
     }
   }
+
+  if (!sawTerminalEvent) {
+    throw new Error("Stream ended unexpectedly before completion.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7: Intelligent Features (Combos, Group Plan, Food Memory, Context)
+// ---------------------------------------------------------------------------
+
+export interface ComboItemOut {
+  dish_id: string;
+  dish_name: string;
+  category: string;
+  category_source: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  rating: number;
+  prep_minutes: number;
+}
+
+export interface ComboOption {
+  label: "Best overall" | "Best value" | "Fastest delivery";
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  restaurant_rating: number;
+  eta_minutes: number;
+  eta_note: string;
+  total_price: number;
+  budget_limit: number | null;
+  remaining_budget: number | null;
+  items: ComboItemOut[];
+  explanation: string;
+  variety_categories: string[];
+}
+
+export interface SafeAlternativeSuggestion {
+  reason: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  dish_id: string | null;
+  dish_name: string | null;
+  price: number | null;
+  eta_minutes: number | null;
+  explanation: string;
+}
+
+export interface ComboResponse {
+  feasible: boolean;
+  city: string;
+  effective_diet: string;
+  excluded_allergens: string[];
+  budget_limit: number | null;
+  max_eta: number | null;
+  options: ComboOption[];
+  limiting_constraints: string[];
+  impossible_reason: string | null;
+  safe_alternatives: SafeAlternativeSuggestion[];
+  allergen_disclaimer: string;
+}
+
+export interface GroupMemberSpec {
+  name: string;
+  diet?: string | null;
+  allergens: string[];
+  spice_preference?: number | null;
+  per_person_budget?: number | null;
+}
+
+export interface GroupPlanRequest {
+  people_count: number;
+  members: GroupMemberSpec[];
+  total_budget?: number | null;
+  city?: string | null;
+  cuisine?: string | null;
+  spice_preference?: number | null;
+  max_eta?: number | null;
+  include_shared_items?: boolean;
+  natural_query?: string | null;
+}
+
+export interface GroupMemberSelection {
+  member_name: string;
+  effective_diet: string;
+  excluded_allergens: string[];
+  items: ComboItemOut[];
+  member_total: number;
+}
+
+export interface GroupPlanOption {
+  label: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  restaurant_rating: number;
+  eta_minutes: number;
+  eta_note: string;
+  member_selections: GroupMemberSelection[];
+  shared_items: ComboItemOut[];
+  all_items: Array<{ dish_id: string; quantity: number }>;
+  total_price: number;
+  budget_limit: number | null;
+  remaining_budget: number | null;
+  group_excluded_allergens: string[];
+  compatibility_note: string;
+  cross_contamination_note: string;
+}
+
+export interface GroupPlanResponse {
+  feasible: boolean;
+  city: string;
+  people_count: number;
+  account_diet: string;
+  group_excluded_allergens: string[];
+  budget_limit: number | null;
+  plans: GroupPlanOption[];
+  limiting_constraints: string[];
+  impossible_reason: string | null;
+  safe_alternatives: SafeAlternativeSuggestion[];
+}
+
+export interface AlternativeItemOut {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  rating: number;
+  eta_minutes: number;
+  suitability_reason: string;
+}
+
+export interface AlternativeResponse {
+  reason: string;
+  respects_cart_restaurant: boolean;
+  cart_restaurant_id: string | null;
+  alternatives: AlternativeItemOut[];
+  message: string;
+}
+
+export interface FavoriteItemOut {
+  id: string;
+  item_type: "dish" | "restaurant";
+  item_id: string;
+  name: string;
+  subtitle: string | null;
+  price: number | null;
+  veg_type: string | null;
+  jain_friendly: boolean | null;
+  rating: number | null;
+  is_open: boolean | null;
+  created_at: string;
+}
+
+export interface FoodPreferenceOut {
+  favorite_cuisines: string[];
+  preferred_spice_level: number | null;
+  recent_preferences: string[];
+  notes: string | null;
+}
+
+export interface FoodMemoryResponse {
+  preferences: FoodPreferenceOut;
+  favorites: FavoriteItemOut[];
+  recent_orders: Array<{
+    order_id: string;
+    restaurant_id: string;
+    restaurant_name: string;
+    status: string;
+    total_amount: number;
+    created_at: string;
+    items: Array<{
+      dish_id: string;
+      dish_name: string;
+      quantity: number;
+      unit_price: number;
+    }>;
+  }>;
+  personalized_dishes: AlternativeItemOut[];
+}
+
+export interface ReorderPreviewResponse {
+  order_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_open: boolean;
+  can_add_all: boolean;
+  old_total: number;
+  current_total: number;
+  price_changed: boolean;
+  items: Array<{
+    dish_id: string;
+    dish_name: string;
+    quantity: number;
+    old_unit_price: number;
+    current_unit_price: number | null;
+    compatible: boolean;
+    issue: string | null;
+  }>;
+  blocking_reasons: string[];
+}
+
+export interface ContextRecommendationResponse {
+  city: string;
+  local_time_iso: string;
+  meal_slot: "breakfast" | "lunch" | "evening_snack" | "dinner";
+  meal_slot_label: string;
+  weather_available: boolean;
+  weather_summary: string | null;
+  temperature_c: number | null;
+  weather_source: string | null;
+  context_note: string;
+  suggested_prompts: string[];
+  recommendations: AlternativeItemOut[];
+}
+
+export function optimizeCombos(payload: {
+  query?: string;
+  budget?: number;
+  max_eta?: number;
+}): Promise<ComboResponse> {
+  return apiRequest<ComboResponse>("/api/intelligence/combos", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addComboToCart(payload: {
+  items: Array<{ dish_id: string; quantity: number }>;
+  replace_cart?: boolean;
+  request_budget?: number;
+  client_request_id?: string;
+}): Promise<CartState> {
+  return apiRequest<CartState>("/api/intelligence/combos/add", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function planGroupMeal(payload: GroupPlanRequest): Promise<GroupPlanResponse> {
+  return apiRequest<GroupPlanResponse>("/api/intelligence/group-plan", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAlternatives(payload: {
+  reason:
+    | "restaurant_closed"
+    | "dish_unavailable"
+    | "budget_exceeded"
+    | "diet_conflict"
+    | "allergen_conflict"
+    | "eta_exceeded";
+  dish_id?: string;
+  restaurant_id?: string;
+  max_budget?: number;
+  max_eta?: number;
+  query?: string;
+  limit?: number;
+}): Promise<AlternativeResponse> {
+  return apiRequest<AlternativeResponse>("/api/intelligence/alternatives", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchFoodMemory(): Promise<FoodMemoryResponse> {
+  return apiRequest<FoodMemoryResponse>("/api/intelligence/memory", { cache: "no-store" });
+}
+
+export function updateFoodPreferences(payload: FoodPreferenceOut): Promise<FoodPreferenceOut> {
+  return apiRequest<FoodPreferenceOut>("/api/intelligence/memory/preferences", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addFavorite(itemType: "dish" | "restaurant", itemId: string): Promise<FavoriteItemOut[]> {
+  return apiRequest<FavoriteItemOut[]>("/api/intelligence/memory/favorites", {
+    method: "POST",
+    body: JSON.stringify({ item_type: itemType, item_id: itemId }),
+  });
+}
+
+export function removeFavorite(itemType: "dish" | "restaurant", itemId: string): Promise<FavoriteItemOut[]> {
+  return apiRequest<FavoriteItemOut[]>(
+    `/api/intelligence/memory/favorites/${encodeURIComponent(itemType)}/${encodeURIComponent(itemId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function previewReorder(orderId: string): Promise<ReorderPreviewResponse> {
+  return apiRequest<ReorderPreviewResponse>(
+    `/api/intelligence/memory/reorder/${encodeURIComponent(orderId)}/preview`,
+    { method: "POST" }
+  );
+}
+
+export function fetchContextRecommendations(city?: string): Promise<ContextRecommendationResponse> {
+  const qs = city ? `?city=${encodeURIComponent(city)}` : "";
+  return apiRequest<ContextRecommendationResponse>(`/api/intelligence/context${qs}`, {
+    cache: "no-store",
+  });
 }
