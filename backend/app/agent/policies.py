@@ -8,6 +8,10 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.agent.confirmation import validate_placement_authorization
+from app.agent.constraints import (
+    validate_temporary_constraints_for_cart,
+    validate_temporary_constraints_for_dish,
+)
 from app.config import settings
 from app.database.models import AgentConversation, User
 
@@ -77,6 +81,24 @@ def check_tool_authorization(
                 "SEARCH_LIMIT_REACHED",
                 "Already searched twice this turn. Stop searching and respond honestly with the results or safe alternatives.",
             )
+
+    if tool_name == "add_to_cart":
+        action_op = str(args.get("action") or "add").lower()
+        dish_id = str(args.get("dish_id") or "")
+        temp_constraints = dict(conv.constraints_json or {})
+        if action_op in ("add", "set") and dish_id and temp_constraints:
+            allowed, code, msg = validate_temporary_constraints_for_dish(db, dish_id, temp_constraints)
+            if not allowed:
+                return False, code, msg
+
+    if tool_name in ("preview_order", "place_order"):
+        temp_constraints = dict(conv.constraints_json or {})
+        if temp_constraints:
+            allowed_cart, code_cart, msg_cart = validate_temporary_constraints_for_cart(
+                db, user, temp_constraints
+            )
+            if not allowed_cart:
+                return False, code_cart, msg_cart
 
     if tool_name == "place_order":
         allowed, code, msg = validate_placement_authorization(

@@ -25,6 +25,8 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: uuid.UUID | None = None
     approved_confirmation_id: str | None = Field(default=None, max_length=256)
+    client_request_id: str | None = Field(default=None, max_length=128)
+    action: dict[str, Any] | None = None
 
 
 class ConversationSummary(BaseModel):

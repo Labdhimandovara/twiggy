@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 
 from app.commerce.errors import CommerceError
 from app.database.models import User
@@ -32,7 +33,9 @@ def mcp_db_context() -> Generator[tuple[Session, User], None, None]:
     user_id = get_mcp_user_id()
     db = _session_factory()
     try:
-        user = db.get(User, user_id)
+        user = db.scalar(
+            select(User).options(joinedload(User.profile)).where(User.id == user_id)
+        )
         if user is None:
             raise CommerceError(
                 code="USER_NOT_FOUND",

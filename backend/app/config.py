@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +55,13 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def resolved_mcp_server_url(self) -> str:
+        port = os.environ.get("PORT")
+        if port and "127.0.0.1" in self.mcp_server_url:
+            return f"http://127.0.0.1:{port}/mcp"
+        return self.mcp_server_url
 
 
 settings = Settings()

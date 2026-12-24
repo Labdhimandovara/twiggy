@@ -14,6 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.confirmation import sync_confirmation_state
+from app.agent.constraints import extract_temporary_constraints
+from app.agent.hybrid import render_deterministic_reply
 from app.agent.policies import check_tool_authorization, make_tool_signature
 from app.agent.prompts import GENIE_SYSTEM_PROMPT, build_context_banner, extract_text_from_content
 from app.agent.state import GenieAgentState
@@ -139,9 +141,11 @@ def build_genie_graph(
     async def extract_constraints(state: GenieAgentState) -> dict[str, Any]:
         if state.get("error"):
             return {}
-        constraints = _extract_constraints_from_text(
+        profile_dict = state.get("user_profile") or {}
+        constraints = extract_temporary_constraints(
             state.get("user_message", ""),
             dict(conv.constraints_json or {}),
+            profile_diet=profile_dict.get("diet"),
         )
         conv.constraints_json = constraints
         db.commit()
@@ -229,11 +233,33 @@ def build_genie_graph(
         latest_cart = state.get("latest_cart")
         pending_preview = state.get("pending_preview")
         latest_order_id = state.get("latest_order_id")
+        had_error = False
+        short_circuit_text: str | None = None
 
         for tc in tool_calls:
             tc_name = str(tc.get("name") or "")
             tc_args = dict(tc.get("args") or {})
             tc_id = str(tc.get("id") or str(uuid.uuid4()))
+
+            # Inject active temporary constraints so MCP tools never weaken session rules
+            cjson_active = dict(conv.constraints_json or {})
+            if tc_name in ("search_restaurants", "get_menu"):
+                if cjson_active.get("temp_diet") and not tc_args.get("dietary"):
+                    tc_args["dietary"] = cjson_active["temp_diet"]
+                if cjson_active.get("temp_allergens"):
+                    existing_all = list(tc_args.get("allergens") or [])
+                    for a in cjson_active["temp_allergens"]:
+                        if a not in existing_all:
+                            existing_all.append(a)
+                    tc_args["allergens"] = existing_all
+                if tc_name == "search_restaurants":
+                    if cjson_active.get("max_eta_minutes") and tc_args.get("max_eta_minutes") is None:
+                        tc_args["max_eta_minutes"] = cjson_active["max_eta_minutes"]
+                    if cjson_active.get("total_order_budget") and tc_args.get("max_price") is None:
+                        tc_args["max_price"] = cjson_active["total_order_budget"]
+            elif tc_name in ("add_to_cart", "preview_order"):
+                if cjson_active.get("total_order_budget") and tc_args.get("order_budget") is None:
+                    tc_args["order_budget"] = cjson_active["total_order_budget"]
 
             allowed, err_code, err_msg = check_tool_authorization(
                 tool_name=tc_name,
@@ -251,6 +277,7 @@ def build_genie_graph(
             )
 
             if not allowed:
+                had_error = True
                 await emit(
                     "tool_failed",
                     {"tool": tc_name, "code": err_code, "message": err_msg},
@@ -295,6 +322,7 @@ def build_genie_graph(
                 search_calls += 1
 
             if result.is_error:
+                had_error = True
                 if isinstance(result.data, dict) and isinstance(result.data.get("error"), dict):
                     err_obj = result.data["error"]
                 elif isinstance(result.data, dict):
@@ -437,6 +465,19 @@ def build_genie_graph(
             elif tc_name in ("track_order", "cancel_order"):
                 await emit("order_status_updated", data)
 
+            if (
+                not had_error
+                and len(tool_calls) == 1
+                and tc_name
+                in (
+                    "view_cart",
+                    "place_order",
+                    "track_order",
+                    "cancel_order",
+                )
+            ):
+                short_circuit_text = render_deterministic_reply(tc_name, data)
+
             tool_messages.append(
                 ToolMessage(
                     tool_call_id=tc_id,
@@ -445,7 +486,7 @@ def build_genie_graph(
                 )
             )
 
-        return {
+        out: dict[str, Any] = {
             "messages": tool_messages,
             "tool_execution_count": tool_count,
             "search_calls_in_turn": search_calls,
@@ -457,6 +498,12 @@ def build_genie_graph(
             "block_further_tools": block_further,
             "confirmation_state": sync_confirmation_state(db, conv),
         }
+        if short_circuit_text:
+            metrics.mark_first_text()
+            await emit("assistant_text_delta", {"delta": short_circuit_text})
+            out["final_response"] = short_circuit_text
+            out["error"] = {"code": "DETERMINISTIC_DONE", "message": "done"}
+        return out
 
     async def finalize_response(state: GenieAgentState) -> dict[str, Any]:
         return {"confirmation_state": sync_confirmation_state(db, conv)}
@@ -473,6 +520,8 @@ def build_genie_graph(
         return "finalize_response"
 
     def route_after_tools(state: GenieAgentState) -> str:
+        if (state.get("error") or {}).get("code") == "DETERMINISTIC_DONE":
+            return "finalize_response"
         if int(state.get("tool_execution_count", 0)) >= settings.agent_max_tool_calls:
             return "finalize_response"
         return "agent_reason"

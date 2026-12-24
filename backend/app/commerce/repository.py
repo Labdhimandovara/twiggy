@@ -40,13 +40,14 @@ def get_dishes_for_restaurant(db: Session, restaurant_id: str) -> list[Dish]:
 
 
 def get_dish_with_restaurant(db: Session, dish_id: str) -> tuple[Dish, Restaurant] | None:
-    dish = db.get(Dish, dish_id)
-    if dish is None:
+    row = db.execute(
+        select(Dish, Restaurant)
+        .join(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .where(Dish.id == dish_id)
+    ).first()
+    if row is None:
         return None
-    restaurant = db.get(Restaurant, dish.restaurant_id)
-    if restaurant is None:
-        return None
-    return dish, restaurant
+    return row[0], row[1]
 
 
 def get_or_create_cart_for_update(db: Session, user_id: uuid.UUID) -> Cart:

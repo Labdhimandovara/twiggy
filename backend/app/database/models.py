@@ -359,3 +359,72 @@ class AgentMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     conversation: Mapped[AgentConversation] = relationship(back_populates="messages")
+
+
+class OperationRecord(Base):
+    """Persistent PostgreSQL idempotency record for retryable mutations and chat turns."""
+
+    __tablename__ = "operation_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "operation_type",
+            "operation_key",
+            name="uq_operation_records_user_type_key",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    operation_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    operation_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="IN_PROGRESS")
+    response_json: Mapped[list | dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class UserFavorite(Base):
+    """Explicitly saved user favourite dishes and restaurants (Phase 7D)."""
+
+    __tablename__ = "user_favorites"
+    __table_args__ = (
+        CheckConstraint("item_type IN ('dish', 'restaurant')", name="ck_user_favorites_item_type"),
+        UniqueConstraint("user_id", "item_type", "item_id", name="uq_user_favorites_user_type_item"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class UserFoodPreference(Base):
+    """User-controlled cuisine, spice, and recent food preferences (Phase 7D)."""
+
+    __tablename__ = "user_food_preferences"
+    __table_args__ = (
+        CheckConstraint(
+            "preferred_spice_level IS NULL OR (preferred_spice_level >= 0 AND preferred_spice_level <= 5)",
+            name="ck_user_food_preferences_spice",
+        ),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    favorite_cuisines: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    preferred_spice_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    recent_preferences: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    notes: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
