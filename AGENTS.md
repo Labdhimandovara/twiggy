@@ -57,3 +57,19 @@ Whenever a meaningful milestone is ready:
 - Never claim a feature works or tests pass without actual verification.
 - Never expose credentials in reports, logs, screenshots, GitHub, or frontend code.
 - Never silently substitute PostgreSQL with SQLite.
+
+## Incremental Verification & Execution Efficiency
+- **Incremental verification**: Inspect `git diff` and identify affected components before testing. Run targeted tests relevant to modified code during implementation; run the full regression suite and production build once at the final phase completion checkpoint. If final verification fails, fix the affected component and run targeted tests before repeating the final check.
+- **Avoid redundant operations**:
+  - Do not reinstall dependencies unless dependency files change or installation is broken.
+  - Do not rerun dataset audits unless dataset-related files change or integrity verification is required.
+  - Do not reseed the database repeatedly when existing data is already verified.
+  - Do not rerun migrations unnecessarily when the database is already at the latest revision.
+  - Do not repeatedly restart healthy development servers.
+  - Do not rebuild the entire frontend after backend-only changes.
+  - Do not repeatedly redeploy production for intermediate local changes.
+- **Execution efficiency**:
+  - Reuse verified results when relevant code, dependencies, and environment remain unchanged.
+  - Maintain a concise verification ledger (test, result, diff scope).
+  - Parallelize independent checks where safe; avoid re-reading entire previous reports when a summary suffices; do not regenerate unchanged documentation; investigate actual failures rather than repeating failing commands.
+  - Never skip necessary security or final regression testing merely to save time.

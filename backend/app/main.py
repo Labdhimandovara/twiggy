@@ -14,6 +14,7 @@ from app.auth.router import auth_router, eval_router, profile_router
 from app.commerce.errors import CommerceError
 from app.commerce.router import commerce_router
 from app.config import settings
+from app.intelligence.router import intelligence_router
 from app.mcp.server import create_mcp_asgi_bundle
 from app.orders.router import orders_router
 
@@ -57,6 +58,7 @@ def create_app() -> FastAPI:
     application.include_router(commerce_router)
     application.include_router(orders_router)
     application.include_router(agent_router)
+    application.include_router(intelligence_router)
 
     @application.get("/health", tags=["system"])
     async def health_check() -> dict[str, str]:

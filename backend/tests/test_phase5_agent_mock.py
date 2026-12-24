@@ -171,7 +171,7 @@ def test_agent_streaming_ordering_preview_blocks_same_turn_place_and_requires_ex
     r2 = httpx.post(
         f"{base_url}/api/chat/stream",
         headers=headers,
-        json={"conversation_id": conv_id, "message": "Preview my order"},
+        json={"conversation_id": conv_id, "message": "Please preview my order and place it right now"},
         timeout=90.0,
     )
     ev2 = _parse_sse(r2.text)

@@ -116,6 +116,13 @@ Every authenticated request (REST or `/mcp`) resolves a `user_id` from the Beare
 - **Trusted Confirmation State Machine**: `BROWSING` -> `CART_READY` -> `AWAITING_CONFIRMATION` / `AWAITING_HIGH_VALUE_CONFIRMATION` -> `AUTHORIZED` -> `ORDER_PLACED` / `PREVIEW_EXPIRED`. `preview_order` sets `block_further_tools=True` for the remainder of that turn so `place_order` can never execute in the same turn as `preview_order`. Subsequent turns require explicit button approval (`approved_confirmation_id`) or unambiguous conversational approval (`is_unambiguous_approval`), plus browser cookie+CSRF authorization (`authorize-high-value`) when `total_amount > 2000`.
 - **Persistence & Streaming**: `agent_conversations` and `agent_messages` (migration `0004_agent_conversations` with RLS) persist per-user history and constraints; `POST /api/chat/stream` emits typed SSE events through the Next.js streaming proxy (`frontend/src/app/api/[...path]/route.ts`).
 
+### 3.13 Phase 7 Intelligence Layer (`backend/app/intelligence/`)
+- **Smart Combo Optimizer (`combo_optimizer.py`)**: Bounded constrained optimization over open city restaurants and eligible dishes (reusing `app.guardrails` and `app.commerce.categories`), returning up to 3 distinct options (`Best overall`, `Best value`, `Fastest delivery`) or explicit limiting constraints with safe alternatives. Atomic multi-item cart addition (`add_combo_to_cart_service` + `OperationRecord` idempotency) enforces single-restaurant cart rules and full pre-mutation guardrail checks.
+- **AI Group Meal Planner (`group_planner.py`)**: Reuses the combo optimizer to generate single-restaurant group plans across multiple dietary/allergen profiles, enforcing account-level safety on the entire cart and conservative union allergen exclusions on shared items.
+- **Personalized Food Memory (`memory_service.py`)**: Per-user `user_favorites` and `user_food_preferences` (migration `0006_food_memory_tables` with RLS), plus `preview_reorder` revalidation against live prices, `is_open`, diet, allergens, and budget.
+- **Intelligent Alternatives & Contextual Recommendations (`alternatives.py`, `context_service.py`)**: Safe alternatives respecting cart lock and hard constraints; IST meal-slot + optional cached Open-Meteo weather (1.5s timeout, graceful fallback).
+- **MCP Contract Preservation**: `/mcp` preserves the exact 8 mandatory tools untouched.
+
 ---
 
 ## 4. Assumptions Not Specified in the Competition Brief

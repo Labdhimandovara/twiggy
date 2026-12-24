@@ -739,3 +739,111 @@ def clear_cart_service(db: Session, user: User) -> CartOut:
 
     db.refresh(cart)
     return _serialize_cart(db, cart, profile)
+
+
+def add_combo_to_cart_service(
+    db: Session,
+    user: User,
+    *,
+    items: list[tuple[str, int]],
+    replace_cart: bool = False,
+    request_budget: int | None = None,
+) -> CartOut:
+    """Atomically validate and add a multi-dish combo/group/reorder selection to cart."""
+    profile = _require_profile(db, user)
+    if not items:
+        raise CommerceError("EMPTY_COMBO", "At least one dish is required.", status_code=422)
+
+    aggregated: dict[str, int] = {}
+    for d_id, qty in items:
+        validate_quantity(qty)
+        aggregated[d_id] = aggregated.get(d_id, 0) + qty
+
+    resolved: list[tuple[Dish, Restaurant, int]] = []
+    target_rest_id: str | None = None
+    for d_id, qty in aggregated.items():
+        pair = get_dish_with_restaurant(db, d_id)
+        if pair is None:
+            raise CommerceError(
+                code="DISH_NOT_FOUND",
+                message=f"Dish '{d_id}' was not found.",
+                status_code=404,
+                details={"dish_id": d_id},
+            )
+        dish, rest = pair
+        if target_rest_id is None:
+            target_rest_id = rest.id
+        elif rest.id != target_rest_id:
+            raise CommerceError(
+                code="MULTI_RESTAURANT_COMBO",
+                message="All items in a combo must belong to a single restaurant.",
+                status_code=409,
+                details={"expected_restaurant_id": target_rest_id, "dish_id": d_id},
+            )
+        resolved.append((dish, rest, qty))
+
+    try:
+        cart = get_or_create_cart_for_update(db, user.id)
+        existing_items = [] if replace_cart else get_cart_items(db, cart.id)
+
+        if not replace_cart and cart.restaurant_id and existing_items and cart.restaurant_id != target_rest_id:
+            cur_rest = get_restaurant_by_id(db, cart.restaurant_id)
+            raise CommerceError(
+                code="CART_RESTAURANT_CONFLICT",
+                message=(
+                    f"Your cart currently has items from '{cur_rest.name if cur_rest else cart.restaurant_id}'. "
+                    "Confirm replacing your cart or clear it first."
+                ),
+                status_code=409,
+                details={
+                    "current_restaurant_id": cart.restaurant_id,
+                    "requested_restaurant_id": target_rest_id,
+                },
+            )
+
+        existing_map = {ci.dish_id: ci for ci in existing_items}
+        projected_total = 0
+        for ci in existing_items:
+            d_obj = db.get(Dish, ci.dish_id)
+            if d_obj:
+                projected_total += calculate_line_total(d_obj.price, ci.quantity)
+        for dish, _rest, qty in resolved:
+            projected_total += calculate_line_total(dish.price, qty)
+
+        for dish, rest, qty in resolved:
+            new_qty = (existing_map[dish.id].quantity if dish.id in existing_map else 0) + qty
+            validate_dish_for_user(
+                profile,
+                rest,
+                dish,
+                quantity=new_qty,
+                projected_cart_total=projected_total,
+                request_budget=request_budget,
+            )
+
+        if replace_cart:
+            for old_ci in get_cart_items(db, cart.id):
+                db.delete(old_ci)
+            db.flush()
+            existing_map = {}
+
+        cart.restaurant_id = target_rest_id
+        if request_budget is not None:
+            cart.request_budget = request_budget
+
+        for dish, _rest, qty in resolved:
+            if dish.id in existing_map:
+                existing_map[dish.id].quantity += qty
+            else:
+                db.add(CartItem(cart_id=cart.id, dish_id=dish.id, quantity=qty))
+
+        cart.version += 1
+        cart.updated_at = datetime.now(timezone.utc)
+        invalidate_unconsumed_confirmations(db, user.id, reason="cart_modified")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    db.refresh(cart)
+    return _serialize_cart(db, cart, profile)

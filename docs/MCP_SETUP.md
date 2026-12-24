@@ -6,7 +6,7 @@ Twiggy Genie exposes a remote Model Context Protocol (MCP) server using the **of
 
 ## 1. Endpoints
 - **Local MCP endpoint**: `http://127.0.0.1:8000/mcp`
-- **Production MCP endpoint (planned after Phase 5)**: `https://<your-render-or-railway-domain>/mcp`
+- **Production MCP endpoint**: `https://twiggy-genie-api-kcsb.onrender.com/mcp`
 - **Evaluation token endpoint**: `POST /api/eval/token`
 
 ---
